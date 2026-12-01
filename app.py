@@ -172,10 +172,21 @@ try:
         file_bytes, file_name, file_mtime
     )
 
+    # Keep every worksheet available internally for dashboard lookups,
+    # but do not list the Heading sheet under View Sheets because its
+    # figures are already presented in the dashboard above.
     sheet_names = list(all_sheets.keys())
+    view_sheet_names = [
+        name for name in sheet_names
+        if name.strip().casefold() != "heading"
+    ]
 
     if not sheet_names:
         st.error("No worksheets were found.")
+        st.stop()
+
+    if not view_sheet_names:
+        st.error("No worksheets are available to display under View Sheets.")
         st.stop()
 
     st.sidebar.success(
@@ -190,7 +201,7 @@ try:
 
     selected_sheet = st.sidebar.radio(
         "Select the sheet you want to view:",
-        sheet_names
+        view_sheet_names
     )
 
     # -----------------------------------------------------
