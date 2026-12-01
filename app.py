@@ -270,8 +270,8 @@ try:
         None,
     )
 
-    def format_dashboard_value(label, value):
-        """Format values from the Heading sheet without changing their meaning."""
+    def format_dashboard_value(label, value, section_heading=""):
+        """Format values from Heading, using the section to identify percentage groups."""
         if pd.isna(value):
             return "—"
 
@@ -280,8 +280,13 @@ try:
             return str(value).strip()
 
         label_upper = str(label).strip().upper()
+        section_upper = str(section_heading).strip().upper()
 
-        if "%" in label_upper or "ACCRETION" in label_upper:
+        percentage_section = (
+            "SHARE OF PREMIUM" in section_upper
+            or "GROWTH OF PREMIUM" in section_upper
+        )
+        if percentage_section or "%" in label_upper or "ACCRETION" in label_upper:
             return f"{float(numeric_value):,.2f}%"
 
         number = float(numeric_value)
@@ -351,6 +356,10 @@ try:
 
         # Build compact dashboard sections using the exact labels and
         # corresponding values supplied in the Heading worksheet.
+        # Keep Premium first even if the Heading worksheet sections are reordered.
+        dashboard_groups.sort(
+            key=lambda group: 0 if group["heading"].strip().casefold() == "premium" else 1
+        )
         st.markdown(
             """
             <style>
@@ -369,8 +378,8 @@ try:
             .dashboard-section {
                 border: 1px solid rgba(128,128,128,0.28);
                 border-radius: 7px;
-                padding: 10px 13px;
-                margin: 7px 0 10px 0;
+                padding: 8px 10px;
+                margin: 3px 0 6px 0;
                 font-size: 0.86rem;
             }
             .dashboard-section-title {
@@ -382,7 +391,7 @@ try:
                 display: flex;
                 justify-content: space-between;
                 gap: 14px;
-                padding: 4px 0;
+                padding: 3px 0;
                 border-bottom: 1px solid rgba(128,128,128,0.16);
             }
             .dashboard-row:last-child {
@@ -406,16 +415,18 @@ try:
         if office_heading:
             st.markdown(f"#### {html.escape(office_heading)}")
 
-        # Two sections per row keeps the summary compact and readable.
-        for group_start in range(0, len(dashboard_groups), 2):
-            section_columns = st.columns(2)
+        # Three compact sections per row make better use of the page width.
+        for group_start in range(0, len(dashboard_groups), 3):
+            section_columns = st.columns(3, gap="small")
             for column, group in zip(
                 section_columns,
-                dashboard_groups[group_start:group_start + 2],
+                dashboard_groups[group_start:group_start + 3],
             ):
                 rows_html = ""
                 for label, value in group["items"]:
-                    display_value = format_dashboard_value(label, value)
+                    display_value = format_dashboard_value(
+                        label, value, group["heading"]
+                    )
                     rows_html += (
                         "<div class='dashboard-row'>"
                         f"<span class='dashboard-label'>{html.escape(label)}</span>"
@@ -777,27 +788,21 @@ try:
     st.markdown("---")
 
     # -----------------------------------------------------
-    # SELECTED WORKSHEET AND FILTERS
+    # SELECTED WORKSHEET - DISPLAY THE COMPLETE WORKSHEET
     # -----------------------------------------------------
     st.header(f"📄 {selected_sheet}")
 
-    df = all_sheets[selected_sheet]
-    final_df = df.copy()
+    # The Heading worksheet is used only for the dashboard summary above.
+    # Every selected worksheet is displayed independently as one complete
+    # table, without department filters or channel-section splitting.
+    df = all_sheets[selected_sheet].copy()
 
     col_format_config = {}
-
     for column in df.columns:
-
         upper = str(column).upper()
 
-        if any(
-            term in upper
-            for term in ["ICR", "ACCRETION", "SHARE"]
-        ):
-            col_format_config[column] = (
-                st.column_config.NumberColumn(format="%.2f")
-            )
-
+        if any(term in upper for term in ["ICR", "ACCRETION", "SHARE", "GROWTH"]):
+            col_format_config[column] = st.column_config.NumberColumn(format="%.2f")
         elif any(
             term in upper
             for term in [
@@ -806,318 +811,30 @@ try:
                 "DEC-", "JAN-", "FEB-", "MAR-",
             ]
         ):
-            col_format_config[column] = (
-                st.column_config.NumberColumn(format="₹ %,.2f")
-            )
+            col_format_config[column] = st.column_config.NumberColumn(format="₹ %,.2f")
 
-    department_sheets = {
-        "25 26",
-        "26 27",
-        "25 26 26 27 For the month",
-        "25 26 26 27 Up to the month",
-        "Claim ICR on Prem EP",
-        "ICR on Total Premium and EP",
-        "Dept Wise ICR Prem EP",
-    }
-
-    channel_sheets = {
-        "Channel wise 25 26",
-        "Channel wise 26 27",
-    }
-
-    if selected_sheet in department_sheets:
-
-        st.subheader("Filters")
-
-        department_column = df.columns[0]
-        col1, col2 = st.columns([1, 2])
-
-        with col1:
-
-            departments = (
-                df[department_column].dropna().unique().tolist()
-            )
-
-            selected_department = st.selectbox(
-                "Filter by Department / LOB:",
-                options=["All"] + departments,
-            )
-
-        with col2:
-
-            available_columns = df.columns[1:].tolist()
-
-            selected_columns = st.multiselect(
-                "Select Columns to Display:",
-                options=available_columns,
-                default=available_columns,
-            )
-
-        if selected_department != "All":
-
-            final_df = final_df[
-                final_df[department_column] == selected_department
-            ]
-
-        final_df = final_df[
-            [department_column] + selected_columns
-        ]
-
-
-    elif selected_sheet in channel_sheets:
-
-        st.caption(
-            "Each Excel section is displayed separately using its heading. "
-            "Blank rows separate sections; month headings are shown as Apr-26, May-26, etc."
-        )
-
-        raw_channel_sheet = pd.read_excel(
-            BytesIO(file_bytes),
-            sheet_name=selected_sheet,
-            header=None,
-            engine=engine,
-        )
-
-        def is_section_heading(row_index):
-            if raw_channel_sheet.shape[1] <= 1:
-                return False
-            value = raw_channel_sheet.iloc[row_index, 1]
-            return (
-                isinstance(value, str)
-                and value.strip().endswith(":-")
-            )
-
-        heading_rows = [
-            row_index for row_index in range(len(raw_channel_sheet))
-            if is_section_heading(row_index)
-        ]
-
-        def display_header(value, index):
-            if isinstance(value, (pd.Timestamp, datetime, date)):
-                return pd.Timestamp(value).strftime("%b-%y")
-            if isinstance(value, str):
-                parsed = parse_month_header(value.strip())
-                if pd.notna(parsed):
-                    return parsed.strftime("%b-%y")
-                clean = value.strip()
-                return clean if clean else f"Column {index + 1}"
-            if pd.isna(value):
-                return f"Column {index + 1}"
-            return str(value).strip()
-
-        def make_unique_headers(headers):
-            counts = {}
-            result = []
-            for header in headers:
-                base = str(header).strip() or "Column"
-                counts[base] = counts.get(base, 0) + 1
-                result.append(base if counts[base] == 1 else f"{base}.{counts[base]}")
-            return result
-
-        for section_number, heading_row in enumerate(heading_rows):
-            raw_heading = str(raw_channel_sheet.iloc[heading_row, 1]).strip()
-            section_title = raw_heading[:-2].strip() if raw_heading.endswith(":-") else raw_heading
-
-            next_heading = (
-                heading_rows[section_number + 1]
-                if section_number + 1 < len(heading_rows)
-                else len(raw_channel_sheet)
-            )
-
-            # Find the actual table header. Some sections have a short
-            # note row (e.g. revised premium) before their column headings.
-            header_row = None
-            best_score = -1
-            for candidate in range(heading_row + 1, min(heading_row + 7, next_heading)):
-                values = raw_channel_sheet.iloc[candidate].tolist()
-                nonempty = [v for v in values if pd.notna(v)]
-                if not nonempty:
-                    continue
-
-                text_values = " ".join(str(v).casefold() for v in nonempty if isinstance(v, str))
-                has_date = any(
-                    isinstance(v, (pd.Timestamp, datetime, date))
-                    or pd.notna(parse_month_header(v))
-                    for v in nonempty
-                )
-                score = 0
-                for token in ("party code", "party name", "premium", "share", "icr", "accretion"):
-                    if token in text_values:
-                        score += 2
-                if has_date:
-                    score += 3
-                if score > best_score:
-                    best_score = score
-                    header_row = candidate
-
-            if header_row is None or best_score <= 0:
-                continue
-
-            # End this table at the first fully blank row or next section heading.
-            data_end = next_heading
-            for candidate in range(header_row + 1, next_heading):
-                if not raw_channel_sheet.iloc[candidate].notna().any():
-                    data_end = candidate
-                    break
-
-            # The worksheet tables begin in column B. Keep all populated
-            # columns, including month columns through March.
-            first_col = 1
-            last_col = raw_channel_sheet.shape[1]
-            while last_col > first_col:
-                if raw_channel_sheet.iloc[header_row:data_end, last_col - 1].notna().any():
-                    break
-                last_col -= 1
-
-            header_values = raw_channel_sheet.iloc[header_row, first_col:last_col].tolist()
-            headers = make_unique_headers([
-                display_header(value, index)
-                for index, value in enumerate(header_values)
-            ])
-
-            table_data = raw_channel_sheet.iloc[
-                header_row + 1:data_end, first_col:last_col
-            ].copy()
-            table_data.columns = headers
-            table_data = table_data.dropna(how="all")
-
-            if table_data.empty:
-                continue
-
-            # Keep text identifiers as text; numeric measures remain numeric.
-            for column in table_data.columns[1:]:
-                if any(
-                    token in str(column).upper()
-                    for token in ("ICR", "ACCRETION", "GROWTH", "SHARE", "%")
-                ):
-                    continue
-                if re.match(r"^[A-Z][a-z]{2}-\d{2}$", str(column)):
-                    continue
-
-            st.markdown(f"#### {section_title}")
-
-            # Large detail sections get a simple search box.
-            search_text = st.text_input(
-                f"Search {section_title}",
-                key=f"channel_search_{selected_sheet}_{section_number}",
-            )
-            if search_text:
-                mask = table_data.astype(str).apply(
-                    lambda column: column.str.contains(
-                        search_text, case=False, na=False, regex=False
-                    )
-                ).any(axis=1)
-                table_data = table_data.loc[mask]
-
-            column_config = {}
-            is_growth_section = "GROWTH" in section_title.upper()
-            first_table_column = table_data.columns[0]
-
-            for column in table_data.columns:
-                upper = str(column).upper()
-
-                # Month headings in the channel-wise growth section are dates,
-                # not labels containing the word GROWTH. Format every numeric
-                # month column in this section as a percentage with 2 decimals.
-                if is_growth_section and column != first_table_column:
-                    column_config[column] = st.column_config.NumberColumn(
-                        format="%.2f%%"
-                    )
-                elif any(token in upper for token in ("ICR", "ACCRETION", "GROWTH", "SHARE", "%")):
-                    column_config[column] = st.column_config.NumberColumn(
-                        format="%.2f%%"
-                    )
-                elif (
-                    re.match(r"^[A-Z][a-z]{2}-\d{2}$", str(column))
-                    or "PREMIUM" in upper
-                    or "TOTAL" in upper
-                ):
-                    column_config[column] = st.column_config.NumberColumn(
-                        format="₹ %,.0f"
-                    )
-                else:
-                    column_config[column] = st.column_config.TextColumn()
-
-            st.dataframe(
-                table_data,
-                use_container_width=True,
-                hide_index=True,
-                column_config=column_config,
-            )
-
-            section_csv = table_data.to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                label=f"📥 Download {section_title} as CSV",
-                data=section_csv,
-                file_name=(
-                    f"{selected_sheet.replace(' ', '_')}_"
-                    f"{section_number + 1}.csv"
-                ),
-                mime="text/csv",
-                key=f"download_{selected_sheet}_{section_number}",
-            )
-
-            st.markdown("---")
-
-    elif selected_sheet == "MISP":
-
-        st.subheader("Filters")
-
-        misp_column = next(
-            (
-                c for c in ["MISP's NAME", "MISP"]
-                if c in df.columns
-            ),
-            None,
-        )
-
-        if misp_column:
-
-            misp_search = st.text_input(
-                f"Search by {misp_column}:"
-            )
-
-            if misp_search:
-
-                final_df = final_df[
-                    final_df[misp_column].astype(str).str.contains(
-                        misp_search,
-                        case=False,
-                        na=False,
-                        regex=False
-                    )
-                ]
-
-    # Keep first column pinned.
-    if len(final_df.columns) > 0:
-
-        first_column = final_df.columns[0]
-
+    if len(df.columns) > 0:
+        first_column = df.columns[0]
         col_format_config.setdefault(
             first_column,
             st.column_config.TextColumn(pinned="left"),
         )
 
-    # Display the ordinary single-table worksheets.
-    # Channel worksheets were already rendered section-by-section above.
-    if selected_sheet not in channel_sheets:
-        st.dataframe(
-            final_df,
-            use_container_width=True,
-            hide_index=True,
-            column_config=col_format_config,
-        )
+    st.dataframe(
+        df,
+        use_container_width=True,
+        height=650,
+        hide_index=True,
+        column_config=col_format_config,
+    )
 
-        csv_data = final_df.to_csv(
-            index=False
-        ).encode("utf-8-sig")
-
-        st.download_button(
-            label=f"📥 Download '{selected_sheet}' Data as CSV",
-            data=csv_data,
-            file_name=f"{selected_sheet.replace(' ', '_')}_filtered.csv",
-            mime="text/csv",
-        )
+    csv_data = df.to_csv(index=False).encode("utf-8-sig")
+    st.download_button(
+        label=f"📥 Download '{selected_sheet}' Data as CSV",
+        data=csv_data,
+        file_name=f"{selected_sheet.replace(' ', '_')}_full.csv",
+        mime="text/csv",
+    )
 
 except Exception as error:
 
