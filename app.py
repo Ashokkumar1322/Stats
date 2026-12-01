@@ -16,7 +16,7 @@ st.set_page_config(
     layout="wide",
     page_icon="📊",
 )
-st.title("📊 Complete Premium Figures Dashboard")
+st.title("📊 Office 713300 - Complete Figures Dashboard")
 
 # ---------------------------------------------------------
 # DATA SOURCE
@@ -238,26 +238,17 @@ try:
         return pd.NaT
 
     # -----------------------------------------------------
-    # KPI DEFAULT VALUES
+    # DASHBOARD SUMMARY - ALL FIGURES FROM THE "HEADING" SHEET
     # -----------------------------------------------------
-    total_premium_value = "N/A"
-    premium_label = "Up to latest month Premium"
-    accretion_label = "Accretion % Up to latest month"
-    accretion_value = "N/A"
-    icr_total_value = "N/A"
-    icr_earned_value = "N/A"
-
     extension = os.path.splitext(file_name.lower())[1]
     engine = "xlrd" if extension == ".xls" else "openpyxl"
 
-    # -----------------------------------------------------
-    # FIND MONTHLY COMPARISON SHEET (used below for LOB accretion)
-    # -----------------------------------------------------
+    # Retain the monthly comparison worksheet for the detailed LOB
+    # accretion table shown further below.
     monthly_sheet_name = next(
         (
             name for name in sheet_names
-            if name.strip().casefold()
-            == "revised upto mon comp 2526 2627"
+            if name.strip().casefold() == "revised upto mon comp 2526 2627"
         ),
         None,
     )
@@ -271,227 +262,181 @@ try:
             engine=engine,
         )
 
-
-    # ---------------------------------------------------------
-    # CHANNEL-WISE KPI FIGURES
-    # The worksheet is read by section headings, not fixed row
-    # numbers, so adding rows above a section will not break it.
-    # ---------------------------------------------------------
-    channel_sheet_name = next(
-        (name for name in sheet_names
-         if name.strip().casefold() == "channel wise 26 27"),
-        None,
-    )
-
-    channel_growth_rows = []
-    channel_share_rows = []
-    channel_month_text = "latest month"
-
-    if channel_sheet_name is not None:
-        channel_raw = pd.read_excel(
-            BytesIO(file_bytes),
-            sheet_name=channel_sheet_name,
-            header=None,
-            engine=engine,
-        )
-
-        def find_channel_heading(text, exclude=None):
-            for row_index in range(len(channel_raw)):
-                value = channel_raw.iloc[row_index, 1] if channel_raw.shape[1] > 1 else None
-                if isinstance(value, str) and text.casefold() in value.casefold():
-                    if exclude and exclude.casefold() in value.casefold():
-                        continue
-                    return row_index
-            return None
-
-        def next_nonempty_row(start_row, limit=8):
-            for row_index in range(start_row, min(start_row + limit, len(channel_raw))):
-                if channel_raw.iloc[row_index].notna().any():
-                    return row_index
-            return None
-
-        def month_label(value):
-            parsed = parse_month_header(value)
-            return parsed.strftime("%b %y") if pd.notna(parsed) else None
-
-        def get_table_after_heading(heading_text, exclude=None):
-            heading_row = find_channel_heading(heading_text, exclude=exclude)
-            if heading_row is None:
-                return None, None, None
-            header_row = next_nonempty_row(heading_row + 1, limit=8)
-            if header_row is None:
-                return heading_row, None, None
-            return heading_row, header_row, channel_raw.iloc[header_row]
-
-        latest_col = None
-
-        # Cumulative premium table: locate the TOTAL row and latest
-        # month dynamically (currently Oct-26; next month will move on).
-        _, cumulative_header_row, cumulative_header = get_table_after_heading(
-            "CHANNEL WISE UPTO EACH MONTH", exclude="GROWTH"
-        )
-        if cumulative_header_row is not None:
-            cumulative_total_row = None
-            for row_index in range(cumulative_header_row + 1, len(channel_raw)):
-                label = str(channel_raw.iloc[row_index, 1]).strip().upper()
-                if label == "TOTAL":
-                    cumulative_total_row = channel_raw.iloc[row_index]
-                    break
-                if row_index > cumulative_header_row + 1 and not channel_raw.iloc[row_index].notna().any():
-                    break
-
-            if cumulative_total_row is not None:
-                month_candidates = []
-                for col_index in range(2, len(cumulative_header)):
-                    parsed = parse_month_header(cumulative_header.iloc[col_index])
-                    value = pd.to_numeric(cumulative_total_row.iloc[col_index], errors="coerce")
-                    if pd.notna(parsed) and pd.notna(value):
-                        month_candidates.append((parsed, col_index, value))
-
-                if month_candidates:
-                    latest_month, latest_col, premium_cell = max(
-                        month_candidates, key=lambda item: item[0]
-                    )
-                    channel_month_text = latest_month.strftime("%b %y")
-                    premium_label = f"Up to {channel_month_text} Premium"
-                    total_premium_value = f"₹ {format_indian_number(premium_cell)}"
-        # Update this cell in Excel each month; the dashboard label follows
-        # the latest month with an actual cumulative premium figure.
-        accretion_cell = (
-            channel_raw.iloc[285, 6]
-            if channel_raw.shape[0] > 285 and channel_raw.shape[1] > 6
-            else None
-        )
-        if pd.notna(accretion_cell):
-            accretion_value = f"{float(pd.to_numeric(accretion_cell, errors='coerce')):.2f}%"
-            accretion_label = f"Accretion % Up to {channel_month_text}"
-
-        # Channel-wise growth: use the same latest populated month column
-        # as the cumulative premium table (I for Oct-26, J for Nov-26, etc.).
-        # The six channel rows are AGENCY through CORP AGENT SF; exclude TOTAL.
-        _, growth_header_row, growth_header = get_table_after_heading(
-            "CHANNEL WISE GROWTH UPTO EACH MONTH"
-        )
-        if growth_header_row is not None and latest_col is not None:
-            channel_order = [
-                "AGENCY", "BANCA", "BROKER", "DIRECT", "POSP", "CORP AGENT SF"
-            ]
-            growth_row_lookup = {}
-            for row_index in range(growth_header_row + 1, len(channel_raw)):
-                raw_name = channel_raw.iloc[row_index, 1]
-                if pd.isna(raw_name):
-                    continue
-                channel_name = str(raw_name).strip().upper()
-                if channel_name == "TOTAL":
-                    break
-                growth_row_lookup[channel_name] = row_index
-
-            for channel_name in channel_order:
-                row_index = growth_row_lookup.get(channel_name)
-                if row_index is None or latest_col >= channel_raw.shape[1]:
-                    growth_value = None
-                else:
-                    growth_value = pd.to_numeric(
-                        channel_raw.iloc[row_index, latest_col], errors="coerce"
-                    )
-                channel_growth_rows.append((channel_name, growth_value))
-
-
-        # Channel-wise share of premium: values are in Excel D280:D285.
-        # Find the summary section and read the six channel rows below
-        # its column headings; the current month label is read from Excel.
-        _, share_header_row, share_header = get_table_after_heading(
-            "CHANNEL WISE TOTAL PREMIUM", exclude="REVISED"
-        )
-        if share_header_row is not None:
-            share_month_label = str(channel_raw.iloc[share_header_row, 1]).strip()
-            month_match = re.search(r"UPTO\s+([A-Z]{3}\s*\d{2})", share_month_label, re.I)
-            share_period = month_match.group(1).title() if month_match else channel_month_text
-            share_label = f"Channel-wise share of premium up to {share_period}"
-
-            for row_index in range(share_header_row + 1, min(share_header_row + 8, len(channel_raw))):
-                channel_name = channel_raw.iloc[row_index, 1]
-                if pd.isna(channel_name):
-                    break
-                channel_name = str(channel_name).strip()
-                if channel_name.upper() == "TOTAL":
-                    break
-                share_value = pd.to_numeric(channel_raw.iloc[row_index, 3], errors="coerce")
-                channel_share_rows.append((channel_name, share_value))
-    else:
-        st.warning("Worksheet 'Channel wise 26 27' was not found.")
-
-    # -----------------------------------------------------
-    # ICR FIGURES: F25 AND G25
-    # -----------------------------------------------------
-    icr_sheet_name = next(
+    heading_sheet_name = next(
         (
             name for name in sheet_names
-            if name.strip().casefold()
-            == "dept wise icr premium ep"
+            if name.strip().casefold() == "heading"
         ),
         None,
     )
 
-    if icr_sheet_name is not None:
+    def format_dashboard_value(label, value):
+        """Format values from the Heading sheet without changing their meaning."""
+        if pd.isna(value):
+            return "—"
 
-        df_icr_raw = pd.read_excel(
+        numeric_value = pd.to_numeric(value, errors="coerce")
+        if pd.isna(numeric_value):
+            return str(value).strip()
+
+        label_upper = str(label).strip().upper()
+
+        if "%" in label_upper or "ACCRETION" in label_upper:
+            return f"{float(numeric_value):,.2f}%"
+
+        number = float(numeric_value)
+        sign = "-" if number < 0 else ""
+        number_text = format_indian_number(abs(number))
+        return f"{sign}₹ {number_text}"
+
+    dashboard_groups = []
+    office_heading = None
+
+    if heading_sheet_name is not None:
+        heading_raw = pd.read_excel(
             BytesIO(file_bytes),
-            sheet_name=icr_sheet_name,
+            sheet_name=heading_sheet_name,
             header=None,
             engine=engine,
         )
 
-        if df_icr_raw.shape[0] >= 25 and df_icr_raw.shape[1] >= 7:
+        current_group = None
 
-            total_icr_cell = df_icr_raw.iloc[24, 5]
-            earned_icr_cell = df_icr_raw.iloc[24, 6]
-
-            if pd.notna(total_icr_cell):
-                icr_total_value = f"{float(total_icr_cell):.2f}%"
-
-            if pd.notna(earned_icr_cell):
-                icr_earned_value = f"{float(earned_icr_cell):.2f}%"
-
-
-    # -----------------------------------------------------
-    # MAIN KPI CARDS
-    # -----------------------------------------------------
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(premium_label, total_premium_value)
-    k2.metric(accretion_label, accretion_value)
-    k3.metric("ICR % on Total Premium", icr_total_value)
-    k4.metric("ICR % on Earned Premium", icr_earned_value)
-
-    # -----------------------------------------------------
-    # CHANNEL-WISE SHARE OF PREMIUM
-    # -----------------------------------------------------
-    if channel_share_rows:
-        st.markdown(f"#### {share_label}")
-        share_columns = st.columns(6)
-        for share_column, (channel_name, share_value) in zip(
-            share_columns, channel_share_rows
-        ):
-            display_value = (
-                f"{float(share_value):.2f}%"
-                if pd.notna(share_value) else "—"
+        # The Heading worksheet uses columns B, C and D:
+        # B = section heading, C = figure heading, D = figure.
+        for row_index in range(len(heading_raw)):
+            section_value = (
+                heading_raw.iloc[row_index, 1]
+                if heading_raw.shape[1] > 1 else None
             )
-            share_column.metric(channel_name, display_value)
-
-    # -----------------------------------------------------
-    # CHANNEL-WISE GROWTH
-    # -----------------------------------------------------
-    if channel_growth_rows:
-        st.markdown(f"#### Channel-wise Growth up to {channel_month_text}")
-        growth_columns = st.columns(6)
-        for growth_column, (channel_name, growth_value) in zip(
-            growth_columns, channel_growth_rows
-        ):
-            display_value = (
-                f"{float(growth_value):.2f}%"
-                if pd.notna(growth_value) else "—"
+            figure_label = (
+                heading_raw.iloc[row_index, 2]
+                if heading_raw.shape[1] > 2 else None
             )
-            growth_column.metric(channel_name, display_value)
+            figure_value = (
+                heading_raw.iloc[row_index, 3]
+                if heading_raw.shape[1] > 3 else None
+            )
+
+            section_text = (
+                str(section_value).strip()
+                if pd.notna(section_value) else ""
+            )
+            label_text = (
+                str(figure_label).strip()
+                if pd.notna(figure_label) else ""
+            )
+
+            if not section_text and not label_text and pd.isna(figure_value):
+                continue
+
+            # The office/period heading is a standalone line in column B.
+            if section_text and not label_text and pd.isna(figure_value):
+                office_heading = section_text
+                current_group = None
+                continue
+
+            # A non-empty column B starts a new dashboard section.
+            if section_text:
+                current_group = {
+                    "heading": section_text,
+                    "items": [],
+                }
+                dashboard_groups.append(current_group)
+
+            if current_group is not None and label_text:
+                current_group["items"].append(
+                    (label_text, figure_value)
+                )
+
+        # Build compact dashboard sections using the exact labels and
+        # corresponding values supplied in the Heading worksheet.
+        st.markdown(
+            """
+            <style>
+            div[data-testid="stMetric"] {
+                padding: 5px 7px;
+            }
+            div[data-testid="stMetricLabel"] {
+                font-size: 0.78rem !important;
+            }
+            div[data-testid="stMetricValue"] {
+                font-size: 1.25rem !important;
+            }
+            div[data-testid="stMetricDelta"] {
+                font-size: 0.72rem !important;
+            }
+            .dashboard-section {
+                border: 1px solid rgba(128,128,128,0.28);
+                border-radius: 7px;
+                padding: 10px 13px;
+                margin: 7px 0 10px 0;
+                font-size: 0.86rem;
+            }
+            .dashboard-section-title {
+                font-weight: 650;
+                font-size: 0.92rem;
+                margin-bottom: 7px;
+            }
+            .dashboard-row {
+                display: flex;
+                justify-content: space-between;
+                gap: 14px;
+                padding: 4px 0;
+                border-bottom: 1px solid rgba(128,128,128,0.16);
+            }
+            .dashboard-row:last-child {
+                border-bottom: none;
+            }
+            .dashboard-label {
+                flex: 1;
+                overflow-wrap: anywhere;
+            }
+            .dashboard-value {
+                font-weight: 600;
+                text-align: right;
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if office_heading:
+            st.markdown(f"#### {html.escape(office_heading)}")
+
+        # Two sections per row keeps the summary compact and readable.
+        for group_start in range(0, len(dashboard_groups), 2):
+            section_columns = st.columns(2)
+            for column, group in zip(
+                section_columns,
+                dashboard_groups[group_start:group_start + 2],
+            ):
+                rows_html = ""
+                for label, value in group["items"]:
+                    display_value = format_dashboard_value(label, value)
+                    rows_html += (
+                        "<div class='dashboard-row'>"
+                        f"<span class='dashboard-label'>{html.escape(label)}</span>"
+                        f"<span class='dashboard-value'>{html.escape(display_value)}</span>"
+                        "</div>"
+                    )
+
+                section_html = (
+                    "<div class='dashboard-section'>"
+                    f"<div class='dashboard-section-title'>{html.escape(group['heading'])}</div>"
+                    f"{rows_html}"
+                    "</div>"
+                )
+                with column:
+                    st.markdown(section_html, unsafe_allow_html=True)
+
+    else:
+        st.warning(
+            "Worksheet 'Heading' was not found. "
+            "Please check the worksheet name in the Excel file."
+        )
 
     # -----------------------------------------------------
     # LOB / DEPARTMENT-WISE ACCRETION
