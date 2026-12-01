@@ -788,53 +788,169 @@ try:
     st.markdown("---")
 
     # -----------------------------------------------------
-    # SELECTED WORKSHEET - DISPLAY THE COMPLETE WORKSHEET
+    # SELECTED WORKSHEET DISPLAY
+    # Channel-wise sheets are divided by the explicit Excel
+    # section headings ending in ':-'. All other sheets remain
+    # complete, single scrollable worksheets.
     # -----------------------------------------------------
     st.header(f"📄 {selected_sheet}")
 
-    # The Heading worksheet is used only for the dashboard summary above.
-    # Every selected worksheet is displayed independently as one complete
-    # table, without department filters or channel-section splitting.
-    df = all_sheets[selected_sheet].copy()
+    channel_sheet_names = {"channel wise 25 26", "channel wise 26 27"}
 
-    col_format_config = {}
-    for column in df.columns:
-        upper = str(column).upper()
-
-        if any(term in upper for term in ["ICR", "ACCRETION", "SHARE", "GROWTH"]):
-            col_format_config[column] = st.column_config.NumberColumn(format="%.2f")
-        elif any(
-            term in upper
-            for term in [
-                "PREMIUM", "TOTAL", "APR-", "MAY-", "JUN-",
-                "JUL-", "AUG-", "SEP-", "OCT-", "NOV-",
-                "DEC-", "JAN-", "FEB-", "MAR-",
-            ]
-        ):
-            col_format_config[column] = st.column_config.NumberColumn(format="₹ %,.2f")
-
-    if len(df.columns) > 0:
-        first_column = df.columns[0]
-        col_format_config.setdefault(
-            first_column,
-            st.column_config.TextColumn(pinned="left"),
+    if selected_sheet.strip().casefold() in channel_sheet_names:
+        raw_sheet = pd.read_excel(
+            BytesIO(file_bytes),
+            sheet_name=selected_sheet,
+            header=None,
+            engine=engine,
         )
 
-    st.dataframe(
-        df,
-        use_container_width=True,
-        height=650,
-        hide_index=True,
-        column_config=col_format_config,
-    )
+        # In these two Excel sheets, section titles are in column B
+        # and end with the user's marker ':-'. The next populated row
+        # is the table header; a blank row ends that section.
+        section_heading_rows = []
+        if raw_sheet.shape[1] > 1:
+            for row_index in range(len(raw_sheet)):
+                heading_value = raw_sheet.iloc[row_index, 1]
+                if (
+                    isinstance(heading_value, str)
+                    and heading_value.strip().endswith(":-")
+                ):
+                    section_heading_rows.append(row_index)
 
-    csv_data = df.to_csv(index=False).encode("utf-8-sig")
-    st.download_button(
-        label=f"📥 Download '{selected_sheet}' Data as CSV",
-        data=csv_data,
-        file_name=f"{selected_sheet.replace(' ', '_')}_full.csv",
-        mime="text/csv",
-    )
+        def channel_display_header(value, index):
+            if isinstance(value, (pd.Timestamp, datetime, date)):
+                return pd.Timestamp(value).strftime("%b-%y")
+            if isinstance(value, str):
+                parsed = parse_month_header(value.strip())
+                if pd.notna(parsed):
+                    return parsed.strftime("%b-%y")
+                return value.strip() or f"Column {index + 1}"
+            if pd.isna(value):
+                return f"Column {index + 1}"
+            return str(value).strip()
+
+        def unique_channel_headers(values):
+            counts = {}
+            result = []
+            for index, value in enumerate(values):
+                base = str(value).strip() or f"Column {index + 1}"
+                counts[base] = counts.get(base, 0) + 1
+                result.append(base if counts[base] == 1 else f"{base}.{counts[base]}")
+            return result
+
+        for section_no, heading_index in enumerate(section_heading_rows):
+            heading_text = str(raw_sheet.iloc[heading_index, 1]).strip()
+            section_title = heading_text[:-2].strip()
+            next_heading_index = (
+                section_heading_rows[section_no + 1]
+                if section_no + 1 < len(section_heading_rows)
+                else len(raw_sheet)
+            )
+
+            # Skip blank spacer rows after the section title.
+            header_index = None
+            for candidate in range(heading_index + 1, next_heading_index):
+                if raw_sheet.iloc[candidate].notna().any():
+                    header_index = candidate
+                    break
+            if header_index is None:
+                continue
+
+            # The first fully blank row marks the end of this table.
+            data_end = next_heading_index
+            for candidate in range(header_index + 1, next_heading_index):
+                if not raw_sheet.iloc[candidate].notna().any():
+                    data_end = candidate
+                    break
+
+            # Excel channel tables start in column B. Trim only empty
+            # leading/trailing columns, preserving all populated data.
+            first_col = 1
+            last_col = raw_sheet.shape[1]
+            while last_col > first_col and not raw_sheet.iloc[header_index:data_end, last_col - 1].notna().any():
+                last_col -= 1
+
+            headers = unique_channel_headers([
+                channel_display_header(value, index)
+                for index, value in enumerate(raw_sheet.iloc[header_index, first_col:last_col].tolist())
+            ])
+            section_df = raw_sheet.iloc[header_index + 1:data_end, first_col:last_col].copy()
+            section_df.columns = headers
+            section_df = section_df.dropna(how="all")
+            if section_df.empty:
+                continue
+
+            section_config = {}
+            for column in section_df.columns:
+                upper = str(column).upper()
+                if any(term in upper for term in ["SHARE", "GROWTH", "%", "ACCRETION", "ICR"]):
+                    section_config[column] = st.column_config.NumberColumn(format="%.2f%%")
+                elif any(term in upper for term in ["PREMIUM", "TOTAL"]) or re.match(r"^[A-Z][a-z]{2}-\d{2}$", str(column)):
+                    section_config[column] = st.column_config.NumberColumn(format="₹ %,.0f")
+
+            # A bordered card and clear title distinguish every section;
+            # vertical spacing mirrors the blank rows in the workbook.
+            with st.container(border=True):
+                st.markdown(f"### {html.escape(section_title)}")
+                st.dataframe(
+                    section_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    height=min(520, max(120, 38 * (len(section_df) + 1))),
+                    column_config=section_config,
+                )
+                section_csv = section_df.to_csv(index=False).encode("utf-8-sig")
+                st.download_button(
+                    label=f"📥 Download {section_title} as CSV",
+                    data=section_csv,
+                    file_name=f"{selected_sheet.replace(' ', '_')}_{section_no + 1}.csv",
+                    mime="text/csv",
+                    key=f"channel_section_download_{selected_sheet}_{section_no}",
+                )
+
+    else:
+        # The Heading sheet is used only for the dashboard summary above.
+        # Every other selected worksheet remains a full, scrollable sheet.
+        df = all_sheets[selected_sheet].copy()
+
+        col_format_config = {}
+        for column in df.columns:
+            upper = str(column).upper()
+            if any(term in upper for term in ["ICR", "ACCRETION", "SHARE", "GROWTH"]):
+                col_format_config[column] = st.column_config.NumberColumn(format="%.2f")
+            elif any(
+                term in upper
+                for term in [
+                    "PREMIUM", "TOTAL", "APR-", "MAY-", "JUN-",
+                    "JUL-", "AUG-", "SEP-", "OCT-", "NOV-",
+                    "DEC-", "JAN-", "FEB-", "MAR-",
+                ]
+            ):
+                col_format_config[column] = st.column_config.NumberColumn(format="₹ %,.2f")
+
+        if len(df.columns) > 0:
+            first_column = df.columns[0]
+            col_format_config.setdefault(
+                first_column,
+                st.column_config.TextColumn(pinned="left"),
+            )
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            height=650,
+            hide_index=True,
+            column_config=col_format_config,
+        )
+
+        csv_data = df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            label=f"📥 Download '{selected_sheet}' Data as CSV",
+            data=csv_data,
+            file_name=f"{selected_sheet.replace(' ', '_')}_full.csv",
+            mime="text/csv",
+        )
 
 except Exception as error:
 
